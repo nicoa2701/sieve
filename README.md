@@ -261,7 +261,9 @@ are refused, since a prime above 2³¹ would overflow its cursor.
 
 **Past 10¹⁰ numbers, roue12 waits for a quiet machine before starting**:
 temperature low or steady, fans no longer slowing down, turbo actually
-available — 120 s at most, then it starts anyway. If turbo is locked
+available — 120 s at most, then it starts anyway. Some laptops stop their fans
+when cold and hold turbo off until they spin again: a warmup of 20 s at most
+gets them going. If turbo is locked
 (`intel_pstate/no_turbo`), it turns it back on through `sudo`, which may ask for
 the password; a refusal by the BIOS, common right after power-on, is retried for
 about 4 minutes. Frequency, temperature and fans are reported before and after

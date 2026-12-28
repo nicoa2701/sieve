@@ -4871,6 +4871,71 @@ static int state_unlock(void)
     return 0;
 }
 
+/* Un portable froid peut arreter ses ventilateurs et tenir le turbo coupe
+   tant qu'ils ne tournent pas : l'attendre ne sert a rien, il faut chauffer.
+   Tous les coeurs travaillent a vide jusqu'a ce que les ventilateurs partent
+   et que le turbo reponde, STATE_WARMUP secondes au plus. */
+#define STATE_WARMUP 20
+
+static void state_warmup(void)
+{
+    long cpus   = sysconf(_SC_NPROCESSORS_ONLN);
+    long rpm[2] = {0, 0};
+    int  turbo  = 0;
+
+    struct timespec a, b;
+
+    fprintf(stderr, "[warmup] ventilateurs a l'arret, echauffement (%d s au "
+                    "plus)\n", STATE_WARMUP);
+
+    clock_gettime(CLOCK_MONOTONIC, &a);
+
+    double spent = 0.0;
+
+    while (!turbo && spent < STATE_WARMUP)
+    {
+#ifdef _OPENMP
+        #pragma omp parallel num_threads(cpus > 0 ? (int)cpus : 1)
+#endif
+        {
+            volatile double x = 1.0;
+
+            struct timespec c, d;
+
+            clock_gettime(CLOCK_MONOTONIC, &c);
+
+            do
+            {
+                for (int i = 0; i < 100000; i++)
+                    x = x * 1.0000001 + 1e-9;
+
+                clock_gettime(CLOCK_MONOTONIC, &d);
+            }
+            while ((double)(d.tv_sec - c.tv_sec) +
+                   (double)(d.tv_nsec - c.tv_nsec) * 1e-9 < 1.0);
+        }
+
+        (void)state_fans(rpm);
+
+        if (rpm[0] > 0 || rpm[1] > 0)
+        {
+            long base;
+            long freq = state_busy_freq(&base);
+
+            turbo = freq > 0 && base > 0 && freq > base + base / 20;
+        }
+
+        clock_gettime(CLOCK_MONOTONIC, &b);
+
+        spent = (double)(b.tv_sec - a.tv_sec) +
+                (double)(b.tv_nsec - a.tv_nsec) * 1e-9;
+    }
+
+    fprintf(stderr, "[warmup] ventilateurs %ld / %ld tr/min, turbo %s apres "
+                    "%.0f s\n", rpm[0], rpm[1], turbo ? "OK" : "BLOQUE",
+            spent);
+}
+
 static void state_wait(void)
 {
     long hist[5];
@@ -4879,6 +4944,7 @@ static void state_wait(void)
     long fan_old = -1;
     int  blocked = 0;
     int  asked   = 0;
+    int  warmed  = 0;
 
     for (;;)
     {
@@ -4900,8 +4966,9 @@ static void state_wait(void)
         }
 
         long rpm[2] = {0, 0};
+        int  fans   = calm ? state_fans(rpm) : 0;
 
-        if (calm && state_fans(rpm))
+        if (fans)
         {
             calm    = fan_old >= 0 && fan_old - rpm[0] <= 100;
             fan_old = rpm[0];
@@ -4914,6 +4981,17 @@ static void state_wait(void)
 
             if (freq < 0 || base <= 0 || freq > base + base / 20)
                 break;
+
+            if (!warmed && fans && rpm[0] <= 0 && rpm[1] <= 0)
+            {
+                warmed  = 1;
+                seen    = 0;
+                fan_old = -1;
+
+                state_warmup();
+
+                continue;
+            }
 
             /* Turbo pas encore rendu. no_turbo a 1 : il ne reviendra pas
                seul. A 0 : lui laisser deux occasions, il revient souvent

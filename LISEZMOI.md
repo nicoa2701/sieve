@@ -271,7 +271,9 @@ démesuré sont refusés, un premier au-delà de 2³¹ débordant son curseur.
 
 **Au-delà de 10¹⁰ nombres, roue12 attend une machine calme avant de partir** :
 température basse ou stable, ventilateurs qui ne ralentissent plus, turbo
-réellement disponible — 120 s au plus, puis il part quand même. Si le turbo est
+réellement disponible — 120 s au plus, puis il part quand même. Certains
+portables froids arrêtent leurs ventilateurs et coupent le turbo tant qu'ils ne
+tournent pas : un échauffement (*warmup*) de 20 s au plus les relance. Si le turbo est
 bloqué (`intel_pstate/no_turbo`), il le réactive par `sudo`, qui peut demander
 le mot de passe ; un refus du BIOS, fréquent juste après l'allumage, est
 réessayé pendant 4 minutes environ. Fréquence, température et ventilateurs sont
