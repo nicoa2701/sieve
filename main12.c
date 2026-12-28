@@ -4620,12 +4620,391 @@ static void usage(FILE *out, const char *prog)
             "avec leur bande,\n"
             "          pre-crible, chunks) au lieu de la ligne "
             "unique ; --verbose aussi\n"
+            "  -e      depart immediat. Par defaut, au-dela de 1e10 nombres, "
+            "attend une machine calme (120 s au plus), active le turbo par "
+            "sudo s'il est bloque, et donne turbo, temperature et "
+            "ventilateurs avant et apres (stderr, hors chrono)\n"
             "  -h      cette aide ; --help aussi\n",
             prog,
             CHUNKS_PER_THREAD,
             MIN_CHUNKS_PER_THREAD,
             PRESIEVE_DEFAULT_MAX,
             PREFETCH_DEFAUT);
+}
+
+/* -------------------------------------------------------------------------
+   Grands calculs (plus de STATE_MIN nombres) : attendre une machine calme, puis
+   donner turbo, temperature et ventilateurs avant et apres. -e desactive.
+   Tout sort sur stderr et hors du chronometre ; ce qui n'est
+   pas lisible est dit, jamais devine. Linux seulement (sysfs).
+   ------------------------------------------------------------------------- */
+static long state_read(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    long  v = -1;
+
+    if (!f)
+        return -1;
+
+    if (fscanf(f, "%ld", &v) != 1)
+        v = -1;
+
+    fclose(f);
+
+    return v;
+}
+
+/* Frequence (kHz) du coeur le plus au-dessus de sa frequence de base. Le
+   rapport, et non no_turbo : no_turbo peut valoir 0 alors que le BIOS tient
+   encore le processeur a sa frequence de base. */
+static long state_freq(long *base)
+{
+    long   best  = -1;
+    double ratio = -1.0;
+    long   cpus  = sysconf(_SC_NPROCESSORS_CONF);
+
+    *base = -1;
+
+    for (long c = 0; c < cpus; c++)
+    {
+        char path[96];
+
+        snprintf(path, sizeof path,
+                 "/sys/devices/system/cpu/cpu%ld/cpufreq/scaling_cur_freq", c);
+
+        long f = state_read(path);
+
+        snprintf(path, sizeof path,
+                 "/sys/devices/system/cpu/cpu%ld/cpufreq/base_frequency", c);
+
+        long   b = state_read(path);
+        double q = b > 0 ? (double)f / (double)b : (double)f * 1e-12;
+
+        if (f > 0 && q > ratio)
+        {
+            ratio = q;
+            best  = f;
+            *base = b;
+        }
+    }
+
+    return best;
+}
+
+/* Temperature du processeur en degres, -1 si illisible. */
+static long state_temp(void)
+{
+    for (int h = 0; h < 32; h++)
+    {
+        char path[64];
+        char name[32] = "";
+
+        snprintf(path, sizeof path, "/sys/class/hwmon/hwmon%d/name", h);
+
+        FILE *f = fopen(path, "r");
+
+        if (!f)
+            continue;
+
+        if (fscanf(f, "%31s", name) != 1)
+            name[0] = '\0';
+
+        fclose(f);
+
+        if (strcmp(name, "coretemp") && strcmp(name, "k10temp"))
+            continue;
+
+        snprintf(path, sizeof path, "/sys/class/hwmon/hwmon%d/temp1_input", h);
+
+        long t = state_read(path);
+
+        return t < 0 ? -1 : t / 1000;
+    }
+
+    return -1;
+}
+
+/* Vitesses des ventilateurs dans rpm[2] ; rend leur nombre, 0 si illisibles.
+   hyper-ventilateurs est l'outil de nicolinux, permis sans mot de passe. */
+static int state_fans(long rpm[2])
+{
+    static const char *const tools[] = {
+        "/usr/local/bin/hyper-ventilateurs",
+        "/usr/bin/hyper-ventilateurs"
+    };
+
+    int n = 0;
+
+    for (int i = 0; i < 2 && !n; i++)
+    {
+        char cmd[96];
+        char line[256];
+
+        if (access(tools[i], X_OK))
+            continue;
+
+        snprintf(cmd, sizeof cmd, "sudo -n %s 2>/dev/null", tools[i]);
+
+        FILE *p = popen(cmd, "r");
+
+        if (!p)
+            continue;
+
+        while (fgets(line, sizeof line, p))
+        {
+            char *tab = strchr(line, '\t');
+            char *end;
+
+            if (!tab || n >= 2)
+                continue;
+
+            long v = strtol(tab + 1, &end, 10);
+
+            if (end != tab + 1)
+                rpm[n++] = v;
+        }
+
+        pclose(p);
+    }
+
+    return n;
+}
+
+/* Frequence d'un coeur occupe 0,3 s : au repos, comme juste apres le calcul,
+   elle retombe et ferait croire a un turbo bloque. */
+static long state_busy_freq(long *base)
+{
+    struct timespec a, b;
+
+    clock_gettime(CLOCK_MONOTONIC, &a);
+
+    do
+        clock_gettime(CLOCK_MONOTONIC, &b);
+    while ((double)(b.tv_sec - a.tv_sec) +
+           (double)(b.tv_nsec - a.tv_nsec) * 1e-9 < 0.3);
+
+    return state_freq(base);
+}
+
+/* Attend une machine calme : temperature basse (55 C) ou qui ne descend plus,
+   ventilateurs qui ne ralentissent plus, turbo rendu. STATE_WAIT_MAX secondes
+   au plus, puis le calcul part quand meme. */
+#define STATE_WAIT_MAX  120
+#define STATE_WAIT_STEP 2
+#define STATE_COOL      55
+#define STATE_WARM      70
+
+/* En dessous, ni attente ni mesure : elles dureraient plus que le calcul. */
+#define STATE_MIN       10000000000ULL
+
+/* Turbo bloque alors que la machine est froide : reecrire no_turbo le rend.
+   Le BIOS refuse parfois pendant les premieres minutes apres l'allumage :
+   un seul sudo, donc un seul mot de passe, garde la main et reessaie. */
+#define STATE_NO_TURBO "/sys/devices/system/cpu/intel_pstate/no_turbo"
+#define STATE_ASKPASS  "/usr/libexec/nicolinux/demande-mdp"
+#define STATE_RETRY    "14"
+#define STATE_TRIES    "17"
+
+#define STATE_UNLOCK \
+    " sh -c 'i=0; while [ $i -lt " STATE_TRIES " ]; do " \
+    "echo 0 | tee " STATE_NO_TURBO " >/dev/null 2>&1 && exit 0; " \
+    "echo \"[turbo] refuse par le BIOS, nouvel essai dans " STATE_RETRY \
+    " s\"; i=$((i + 1)); sleep " STATE_RETRY "; done; exit 1'"
+
+/* Rend 1 si le turbo a ete demande et accepte, 0 sinon. */
+static int state_unlock(void)
+{
+    const char *cmd  = NULL;
+    char        line[128];
+
+    /* Dans un terminal, sudo y demande le mot de passe ; lance par une
+       fenetre (zroue12), il passe par celle de nicolinux. */
+    if (isatty(STDIN_FILENO))
+        cmd = "sudo" STATE_UNLOCK;
+    else if (getenv("WAYLAND_DISPLAY") && !access(STATE_ASKPASS, X_OK))
+        cmd = "SUDO_ASKPASS=" STATE_ASKPASS " sudo -A" STATE_UNLOCK;
+
+    if (!cmd)
+    {
+        fprintf(stderr, "[turbo] bloque, et pas de moyen de demander le mot "
+                        "de passe\n");
+
+        return 0;
+    }
+
+    fprintf(stderr, "[turbo] bloque, activation : sudo peut demander le mot "
+                    "de passe\n");
+
+    /* popen et non system : Ctrl+C doit encore arreter roue12 */
+    FILE *p = popen(cmd, "r");
+
+    if (!p)
+        return 0;
+
+    while (fgets(line, sizeof line, p))
+        fputs(line, stderr);
+
+    if (pclose(p) == 0)
+        return 1;
+
+    fprintf(stderr, "[turbo] pas active, calcul lance quand meme\n");
+
+    return 0;
+}
+
+static void state_wait(void)
+{
+    long hist[5];
+    int  seen    = 0;
+    int  waited  = 0;
+    long fan_old = -1;
+    int  blocked = 0;
+    int  asked   = 0;
+
+    for (;;)
+    {
+        long temp = state_temp();
+        int  calm = temp < 0;
+
+        if (temp >= 0)
+        {
+            hist[seen++ % 5] = temp;
+
+            long top = temp;
+
+            for (int i = 0; i < 5 && i < seen; i++)
+                if (hist[i] > top)
+                    top = hist[i];
+
+            calm = temp <= STATE_COOL ||
+                   (seen >= 5 && top - temp <= 1 && temp < STATE_WARM);
+        }
+
+        long rpm[2] = {0, 0};
+
+        if (calm && state_fans(rpm))
+        {
+            calm    = fan_old >= 0 && fan_old - rpm[0] <= 100;
+            fan_old = rpm[0];
+        }
+
+        if (calm)
+        {
+            long base;
+            long freq = state_busy_freq(&base);
+
+            if (freq < 0 || base <= 0 || freq > base + base / 20)
+                break;
+
+            /* Turbo pas encore rendu. no_turbo a 1 : il ne reviendra pas
+               seul. A 0 : lui laisser deux occasions, il revient souvent
+               avec le froid. */
+            blocked++;
+
+            long off = state_read(STATE_NO_TURBO);
+
+            if (!asked && (off == 1 || (off == 0 && blocked >= 3)))
+            {
+                asked = 1;
+
+                if (!state_unlock())
+                    return;
+
+                continue;
+            }
+
+            seen = 0;
+        }
+
+        if (waited >= STATE_WAIT_MAX)
+        {
+            fprintf(stderr, "[attente] pas de calme en %d s, calcul lance "
+                            "quand meme\n", waited);
+
+            return;
+        }
+
+        if (!waited)
+            fprintf(stderr, "[attente] refroidissement, ventilateurs et "
+                            "turbo (%d s au plus)\n", STATE_WAIT_MAX);
+        else if (waited % 10 == 0)
+            fprintf(stderr, "[attente] %d s, %ld C\n", waited, temp);
+
+        sleep(STATE_WAIT_STEP);
+
+        waited += STATE_WAIT_STEP;
+    }
+
+    fprintf(stderr, "[attente] pret apres %d s\n", waited);
+}
+
+/* Rend 1 si le turbo marche, 0 s'il est bloque, -1 si on ne sait pas. */
+static int state_print(const char *when, long freq, long base)
+{
+    long temp   = state_temp();
+    long rpm[2] = {0, 0};
+    int  fans   = state_fans(rpm);
+    int  turbo  = freq < 0 || base <= 0 ? -1 : freq > base + base / 20;
+
+    fprintf(stderr, "[%s] ", when);
+
+    if (freq < 0)
+        fprintf(stderr, "frequence illisible");
+    else
+        fprintf(stderr, "%.2f GHz", (double)freq / 1e6);
+
+    if (base > 0)
+        fprintf(stderr, " (base %.2f)", (double)base / 1e6);
+
+    fprintf(stderr, ", turbo %s",
+            turbo < 0 ? "inconnu" : turbo ? "OK" : "BLOQUE");
+
+    if (temp < 0)
+        fprintf(stderr, ", temperature illisible");
+    else
+        fprintf(stderr, ", %ld C", temp);
+
+    if (!fans)
+        fprintf(stderr, ", ventilateurs illisibles");
+    else
+    {
+        fprintf(stderr, ", ventilateurs");
+
+        for (int i = 0; i < fans; i++)
+            fprintf(stderr, "%s%ld", i ? " / " : " ", rpm[i]);
+
+        fprintf(stderr, " tr/min%s",
+                rpm[0] <= 0 && rpm[1] <= 0
+                    ? (temp >= 70 ? " : ARRETES, processeur chaud"
+                                  : " (a l'arret, processeur froid)")
+                    : " OK");
+    }
+
+    fprintf(stderr, "\n");
+
+    return turbo;
+}
+
+static int state_check(const char *when, int before)
+{
+    long base;
+    long freq = state_busy_freq(&base);
+
+    int  turbo = state_print(when, freq, base);
+
+    if (turbo == 0 && before > 0)
+        fprintf(stderr,
+                "        le PC a coupe le turbo pendant ou juste apres le "
+                "calcul (chaleur, le plus souvent) :\n"
+                "        le temps peut en etre rallonge.\n");
+    else if (turbo == 0)
+        fprintf(stderr,
+                "        temps non representatif. Laisser refroidir ; si le "
+                "turbo ne revient pas :\n"
+                "        echo 0 | sudo tee "
+                "/sys/devices/system/cpu/intel_pstate/no_turbo\n");
+
+    return turbo;
 }
 
 int main(int argc, char **argv)
@@ -4699,6 +5078,8 @@ int main(int argc, char **argv)
     uint32_t presieve_max = PRESIEVE_DEFAULT_MAX;
 
     int      verbose     = 0;
+    int      state       = 1;
+    int      turbo       = -1;
 
     uint64_t dist     = 0;
     int      dist_set = 0;
@@ -5000,6 +5381,10 @@ int main(int argc, char **argv)
         {
             verbose = 1;
         }
+        else if (!strcmp(argv[i], "-e"))
+        {
+            state = 0;
+        }
         else
         {
             fprintf(stderr,
@@ -5070,6 +5455,15 @@ int main(int argc, char **argv)
     int threads_capped = 0;
 
     struct timespec t0, t1;
+
+    if (limit - low_limit <= STATE_MIN)
+        state = 0;
+
+    if (state)
+    {
+        state_wait();
+        turbo = state_check("avant", -1);
+    }
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
@@ -5163,6 +5557,9 @@ int main(int argc, char **argv)
     uint64_t total = pl.small_total + found;
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
+
+    if (state)
+        (void)state_check("apres", turbo);
 
     if (!verbose)
     {
