@@ -4749,15 +4749,19 @@ static int state_fans(long rpm[2])
 
     int n = 0;
 
-    for (int i = 0; i < 2 && !n; i++)
+    /* Selon le PC, la lecture est libre (Dell) ou demande root (Lenovo) :
+       chaque outil est essaye sans sudo, puis avec. */
+    for (int i = 0; i < 4 && !n; i++)
     {
-        char cmd[96];
-        char line[256];
+        const char *tool = tools[i / 2];
+        char        cmd[96];
+        char        line[256];
 
-        if (access(tools[i], X_OK))
+        if (access(tool, X_OK))
             continue;
 
-        snprintf(cmd, sizeof cmd, "sudo -n %s 2>/dev/null", tools[i]);
+        snprintf(cmd, sizeof cmd, "%s%s 2>/dev/null",
+                 i % 2 ? "sudo -n " : "", tool);
 
         FILE *p = popen(cmd, "r");
 
