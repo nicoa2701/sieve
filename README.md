@@ -44,6 +44,7 @@ search list is itself overridable: `make CC_PREFERRED="gcc-14 gcc-13"`.
 ```bash
 ./roue12 1e13 -d 1e11   # count inside [10¹³, 10¹³ + 10¹¹]
 ./roue12 1e12 -v        # show the sizing actually chosen
+./roue12 1e12 -e        # start at once, without waiting for a quiet machine
 make check              # 130 validation checks
 make sanitize           # ASan + UBSan, both SINK_TAIL variants
 ```
@@ -245,7 +246,7 @@ reduced.
 ```
 roue12 [LOW] HIGH [-d DIST] [-s KiB] [-b KiB] [-m N] [-B KiB]
        [-S KiB] [-L N] [-K KiB] [-J N] [-t THREADS] [-c SEGMENTS]
-       [-p PMAX] [-Q N] [-v] [-h]
+       [-p PMAX] [-Q N] [-e] [-v] [-h]
 ```
 
 One number counts the primes up to `HIGH`. Two numbers count the interval
@@ -257,6 +258,16 @@ The bound is 2⁶⁴ − 1. roue12 is not tuned for the top of the range: every
 chunk reactivates all the base primes there, 203 million below 2³². And past
 4.6·10¹⁸ the buckets are required — `-K 0`, `-p` below 7 or an oversized `-J`
 are refused, since a prime above 2³¹ would overflow its cursor.
+
+**Past 10¹⁰ numbers, roue12 waits for a quiet machine before starting**:
+temperature low or steady, fans no longer slowing down, turbo actually
+available — 120 s at most, then it starts anyway. If turbo is locked
+(`intel_pstate/no_turbo`), it turns it back on through `sudo`, which may ask for
+the password; a refusal by the BIOS, common right after power-on, is retried for
+about 4 minutes. Frequency, temperature and fans are reported before and after
+the run, on standard error. The wait is not part of the time shown. Fan speed
+comes from the `hyper-ventilateurs` command; without it, fans are reported as
+unreadable and the wait does without them. `-e` skips all of this and starts immediately.
 
 <details>
 <summary><b>All options</b></summary>
@@ -278,6 +289,7 @@ are refused, since a prime above 2³¹ would overflow its cursor.
 | `-c SEG` | segments per chunk, the unit threads steal (default: 8 chunks per thread) |
 | `-p PMAX` | pre-sieve bound (default 113, 0 to disable) |
 | `-Q N` | prefetch distance when draining buckets, in entries (default 32) |
+| `-e` | immediate start: no wait, no turbo unlock, no machine state. No effect up to 10¹⁰ numbers, where the start is always immediate |
 | `-v` | detailed summary instead of the single line |
 | `-h` | help |
 

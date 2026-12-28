@@ -4526,7 +4526,7 @@ static void usage(FILE *out, const char *prog)
             "[-m N] [-B KiB]\n"
             "       [-S KiB] [-L N] [-K KiB] [-J N] [-t THREADS] "
             "[-c SEGMENTS]\n"
-            "       [-p PMAX] [-Q N] [-v] [-h]\n"
+            "       [-p PMAX] [-Q N] [-e] [-v] [-h]\n"
             "  Un seul nombre : les premiers jusqu'a HAUT.\n"
             "  Deux nombres   : les premiers de l'intervalle "
             "[BAS, HAUT], bornes comprises.\n"

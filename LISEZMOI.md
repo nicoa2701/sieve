@@ -46,6 +46,7 @@ la liste de recherche est elle-même surchargeable :
 ```bash
 ./roue12 1e13 -d 1e11   # compte dans [10¹³, 10¹³ + 10¹¹]
 ./roue12 1e12 -v        # montre le dimensionnement retenu
+./roue12 1e12 -e        # part tout de suite, sans attendre une machine calme
 make check              # 130 contrôles de validation
 make sanitize           # ASan + UBSan, les deux variantes SINK_TAIL
 ```
@@ -255,7 +256,7 @@ travaillent. `-v` annonce le nombre retenu et dit quand il a été réduit.
 ```
 roue12 [BAS] HAUT [-d DIST] [-s KiB] [-b KiB] [-m N] [-B KiB]
        [-S KiB] [-L N] [-K KiB] [-J N] [-t THREADS] [-c SEGMENTS]
-       [-p PMAX] [-Q N] [-v] [-h]
+       [-p PMAX] [-Q N] [-e] [-v] [-h]
 ```
 
 Un seul nombre compte les premiers jusqu'à `HAUT`. Deux nombres comptent
@@ -267,6 +268,17 @@ La borne est 2⁶⁴ − 1. roue12 n'est pas taillé pour le sommet de la plage 
 chaque chunk y réactive tous les premiers de base, 203 millions sous 2³². Et
 au-delà de 4,6·10¹⁸ les seaux sont requis — `-K 0`, `-p` sous 7 ou un `-J`
 démesuré sont refusés, un premier au-delà de 2³¹ débordant son curseur.
+
+**Au-delà de 10¹⁰ nombres, roue12 attend une machine calme avant de partir** :
+température basse ou stable, ventilateurs qui ne ralentissent plus, turbo
+réellement disponible — 120 s au plus, puis il part quand même. Si le turbo est
+bloqué (`intel_pstate/no_turbo`), il le réactive par `sudo`, qui peut demander
+le mot de passe ; un refus du BIOS, fréquent juste après l'allumage, est
+réessayé pendant 4 minutes environ. Fréquence, température et ventilateurs sont
+donnés avant et après le calcul, sur la sortie d'erreur. L'attente n'entre pas
+dans le temps affiché. La vitesse des ventilateurs vient de la commande
+`hyper-ventilateurs` ; sans elle, ils sont dits illisibles et l'attente s'en
+passe. `-e` supprime tout cela et part immédiatement.
 
 <details>
 <summary><b>Toutes les options</b></summary>
@@ -288,6 +300,7 @@ démesuré sont refusés, un premier au-delà de 2³¹ débordant son curseur.
 | `-c SEG` | segments par chunk, l'unité que les threads se volent (défaut : 8 chunks par thread) |
 | `-p PMAX` | borne du pré-crible (défaut 113, 0 pour désactiver) |
 | `-Q N` | distance de préchargement du vidage des seaux, en entrées (défaut 32) |
+| `-e` | départ immédiat : ni attente, ni réactivation du turbo, ni état de la machine. Sans effet jusqu'à 10¹⁰ nombres, où le départ est toujours immédiat |
 | `-v` | récapitulatif détaillé au lieu de la ligne unique |
 | `-h` | aide |
 
