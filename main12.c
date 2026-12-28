@@ -4677,7 +4677,21 @@ static long state_freq(long *base)
         snprintf(path, sizeof path,
                  "/sys/devices/system/cpu/cpu%ld/cpufreq/base_frequency", c);
 
-        long   b = state_read(path);
+        long b = state_read(path);
+
+        /* AMD ne publie pas base_frequency ; CPPC donne la nominale, en MHz */
+        if (b <= 0)
+        {
+            snprintf(path, sizeof path,
+                     "/sys/devices/system/cpu/cpu%ld/acpi_cppc/nominal_freq",
+                     c);
+
+            b = state_read(path);
+
+            if (b > 0)
+                b *= 1000;
+        }
+
         double q = b > 0 ? (double)f / (double)b : (double)f * 1e-12;
 
         if (f > 0 && q > ratio)
@@ -4801,6 +4815,7 @@ static long state_busy_freq(long *base)
    Le BIOS refuse parfois pendant les premieres minutes apres l'allumage :
    un seul sudo, donc un seul mot de passe, garde la main et reessaie. */
 #define STATE_NO_TURBO "/sys/devices/system/cpu/intel_pstate/no_turbo"
+#define STATE_BOOST    "/sys/devices/system/cpu/cpufreq/boost"
 #define STATE_ASKPASS  "/usr/libexec/nicolinux/demande-mdp"
 #define STATE_RETRY    "14"
 #define STATE_TRIES    "17"
@@ -5001,8 +5016,10 @@ static int state_check(const char *when, int before)
         fprintf(stderr,
                 "        temps non representatif. Laisser refroidir ; si le "
                 "turbo ne revient pas :\n"
-                "        echo 0 | sudo tee "
-                "/sys/devices/system/cpu/intel_pstate/no_turbo\n");
+                "        echo %s\n",
+                access(STATE_NO_TURBO, F_OK) && !access(STATE_BOOST, F_OK)
+                    ? "1 | sudo tee " STATE_BOOST
+                    : "0 | sudo tee " STATE_NO_TURBO);
 
     return turbo;
 }
