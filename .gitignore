@@ -12,3 +12,4 @@ compte
 *.sw[a-p]
 .*.sw[a-p]
 .vscode/
+/test.sh
