@@ -132,6 +132,17 @@ run12: roue12
 
 SAN := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
+# gcc avec AVX-512 : il lit un tableau local par un chargement aligne sur 64
+# octets, alors que la pile factice d'ASan le pose a une adresse alignee sur
+# 32. Le SEGV de plan_build en vient, pas du crible. Sans cette pile, gcc perd
+# la detection des usages apres retour ; clang la garde, et la CI joue les
+# deux.
+ifneq (,$(findstring __AVX512F__,$(CC_MACROS)))
+ifeq (,$(findstring __clang__,$(CC_MACROS)))
+SAN += --param asan-use-after-return=0
+endif
+endif
+
 check: roue12
 	sh check.sh
 
