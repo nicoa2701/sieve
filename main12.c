@@ -4879,7 +4879,9 @@ static int state_unlock(void)
 
 static void state_warmup(void)
 {
+#ifdef _OPENMP
     long cpus   = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     long rpm[2] = {0, 0};
     int  turbo  = 0;
 
